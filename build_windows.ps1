@@ -79,7 +79,7 @@ $GitHubStaging = ".\build\_github_source_stage\dark-room-vault"
 if (Test-Path ".\build\_github_source_stage") { Remove-Item -Recurse -Force ".\build\_github_source_stage" }
 New-Item -ItemType Directory -Force -Path $GitHubStaging | Out-Null
 
-$RootFiles = @(".gitignore", "CHANGELOG.md", "README.md", "build_windows.ps1", "launch.bat", "pyproject.toml")
+$RootFiles = @(".gitignore", "CHANGELOG.md", "LICENSE", "README.md", "build_windows.ps1", "launch.bat", "pyproject.toml")
 foreach ($f in $RootFiles) {
     if (Test-Path ".\$f") { Copy-Item ".\$f" -Destination "$GitHubStaging\$f" -Force }
 }
