@@ -2,6 +2,12 @@
 
 **Dark Room Vault** (`dark-room-vault`, Alpha 1.0) is a PySide6 desktop application for backing up and organizing photos and videos from Adobe Lightroom Cloud (`lightroom.adobe.com`) onto a local hard drive or external SSD. It preserves your nested Lightroom Cloud folders (`collection_set`) and albums (`collection`), separates camera RAW originals from Lightroom-edited JPEGs, tracks cloud storage requirements, and supports resumable multi-worker transfers with live bandwidth throttling.
 
+## Screenshots
+
+| Main Sync Workspace & Animated Workers | Dry-Run Plan Preview & Built-In Changelog |
+| :---: | :---: |
+| ![Dark Room Vault Main Workspace](docs/screenshots/01-main-workspace.png) | ![Dark Room Vault Plan Preview and Changelog](docs/screenshots/02-plan-preview-and-changelog.png) |
+
 ---
 
 ## Key Capabilities

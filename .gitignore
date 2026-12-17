@@ -1,0 +1,29 @@
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Python caches & packaging artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# PyInstaller build outputs
+build/
+dist/
+*.spec
+
+# OS / Editor junk
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Runtime / user data (never commit tokens or manifests)
+*.db
+session.json
+settings.json
+browser_profile/

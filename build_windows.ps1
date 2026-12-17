@@ -81,7 +81,7 @@ $RootFiles = @(".gitignore", "CHANGELOG.md", "README.md", "build_windows.ps1", "
 foreach ($f in $RootFiles) {
     if (Test-Path ".\$f") { Copy-Item ".\$f" -Destination "$GitHubStaging\$f" -Force }
 }
-foreach ($d in @("assets", "scripts", "src\dark_room_vault", "tests")) {
+foreach ($d in @("assets", "docs\screenshots", "scripts", "src\dark_room_vault", "tests")) {
     $destSub = Join-Path $GitHubStaging $d
     New-Item -ItemType Directory -Force -Path $destSub | Out-Null
     Get-ChildItem ".\$d" -File | Where-Object { $_.Extension -ne ".pyc" } | Copy-Item -Destination $destSub -Force
