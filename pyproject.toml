@@ -1,0 +1,31 @@
+[project]
+name = "dark-room-vault"
+version = "0.1.0a1"
+description = "Dark Room Vault — Desktop application to sign in to Adobe Lightroom Web, mirror your folder and album hierarchy locally, and organize RAW originals and edited JPEGs onto a local drive or SSD."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "httpx>=0.27.0",
+    "playwright>=1.48.0",
+    "PySide6-Essentials>=6.7.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "pyinstaller>=6.10.0",
+]
+
+[project.scripts]
+dark-room-vault = "dark_room_vault.main:main"
+
+[build-system]
+requires = ["setuptools>=65.5.0"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
