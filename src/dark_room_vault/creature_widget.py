@@ -6,8 +6,8 @@ import math
 from collections import deque
 
 from PySide6.QtCore import QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import QWidget
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen
+from PySide6.QtWidgets import QApplication, QSizePolicy, QWidget
 
 
 _SHELF_PALETTE = (
@@ -25,8 +25,13 @@ class SyncCreatureWidget(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setMinimumHeight(78)
-        self.setMaximumHeight(82)
+        app_pt = QApplication.font().pointSizeF()
+        self._caption_pt = max(8.0, (app_pt if app_pt > 0 else 10.0) * 0.82)
+        caption_fm = QFontMetrics(QFont("Segoe UI", int(round(self._caption_pt))))
+        target_h = max(80, caption_fm.height() * 2 + 52)
+        self.setMinimumHeight(target_h)
+        self.setMaximumHeight(target_h + 16)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
         self._state = "idle"  # idle | paused | to_cloud | grabbing | to_shelf | shelving | celebrating
         self._pos_t = 0.55  # normalized horizontal position: 0.0 (cloud) -> 1.0 (bookshelf)
@@ -297,15 +302,22 @@ class SyncCreatureWidget(QWidget):
         if self._drop_ticks > 0 and self._drop_kind:
             self._draw_drop_item(p, creature_x, floor_y)
 
-        # Album & status caption centered at top
+        # Album & status caption centered at top (elided cleanly at any DPI)
+        caption_font = QFont("Segoe UI", int(round(self._caption_pt)))
+        caption_fm = QFontMetrics(caption_font)
+        caption_rect = QRectF(
+            left_x + 36.0,
+            4.0,
+            max(40.0, right_x - left_x - 68.0),
+            float(caption_fm.height() + 4),
+        )
         if self._state == "scanning" and self._scan_label:
             p.setPen(QColor("#7dd3fc"))
-            p.setFont(QFont("Segoe UI", 8))
-            p.drawText(
-                QRectF(left_x + 45.0, 4.0, max(40.0, right_x - left_x - 90.0), 18.0),
-                Qt.AlignmentFlag.AlignCenter,
-                self._scan_label,
+            p.setFont(caption_font)
+            elided = caption_fm.elidedText(
+                self._scan_label, Qt.TextElideMode.ElideRight, int(caption_rect.width())
             )
+            p.drawText(caption_rect, Qt.AlignmentFlag.AlignCenter, elided)
         elif self._current_album or self._total_shelved > 0:
             label = (
                 f"Album: {self._current_album}  •  Shelved: {self._total_shelved}"
@@ -313,13 +325,11 @@ class SyncCreatureWidget(QWidget):
                 else f"Shelved: {self._total_shelved}"
             )
             p.setPen(QColor("#94a3b8"))
-            font = QFont("Segoe UI", 8)
-            p.setFont(font)
-            p.drawText(
-                QRectF(left_x + 45.0, 4.0, max(40.0, right_x - left_x - 90.0), 18.0),
-                Qt.AlignmentFlag.AlignCenter,
-                label,
+            p.setFont(caption_font)
+            elided = caption_fm.elidedText(
+                label, Qt.TextElideMode.ElideRight, int(caption_rect.width())
             )
+            p.drawText(caption_rect, Qt.AlignmentFlag.AlignCenter, elided)
 
         p.end()
 
@@ -606,8 +616,13 @@ class WorkerDeskWidget(QWidget):
         self._is_paused = False
         self._tick = 0
 
-        self.setMinimumSize(300, 44)
-        self.setMaximumHeight(48)
+        app_pt = QApplication.font().pointSizeF()
+        desk_pt = max(8, int(round((app_pt if app_pt > 0 else 10.0) * 0.8)))
+        desk_fm = QFontMetrics(QFont("Segoe UI", desk_pt))
+        desk_h = max(46, desk_fm.height() + 30)
+        self.setMinimumSize(180, desk_h)
+        self.setMaximumHeight(desk_h + 8)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
         self._timer = QTimer(self)
         self._timer.setInterval(45)

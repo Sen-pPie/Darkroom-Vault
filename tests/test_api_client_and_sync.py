@@ -550,6 +550,9 @@ def test_gui_window_instantiates_offscreen(
     _ = app
     win = DarkRoomVaultWindow(settings_path=tmp_path / "settings.json")
     assert win.windowTitle() == "Dark Room Vault (Alpha 2.0)"
+    assert win.minimumSize().width() <= 720
+    assert win.minimumSizeHint().width() <= 1100
+    assert win.minimumSizeHint().height() <= 600
     assert win.footer_lbl.text() == "Made with love by Sen Yugen"
     assert win.changelog_btn.text() == "Changelog"
     dlg = win._build_changelog_dialog()

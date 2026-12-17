@@ -9,15 +9,18 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QIcon
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QGuiApplication, QIcon
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QDialog,
     QFileDialog,
     QFormLayout,
+    QFrame,
+    QGridLayout,
     QGroupBox,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QMainWindow,
@@ -25,6 +28,8 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QScrollArea,
+    QSizePolicy,
     QSpinBox,
     QSplitter,
     QTabWidget,
@@ -161,6 +166,10 @@ QTabBar::tab:selected {
     border-bottom-color: #111317;
     color: #ffffff;
     font-weight: 600;
+}
+QScrollArea {
+    background: transparent;
+    border: none;
 }
 """
 
@@ -442,7 +451,15 @@ class DarkRoomVaultWindow(QMainWindow):
     def __init__(self, settings_path: Path | None = None) -> None:
         super().__init__()
         self.setWindowTitle(f"Dark Room Vault ({RELEASE_LABEL})")
-        self.resize(1240, 820)
+        self.setMinimumSize(640, 460)
+        screen = QGuiApplication.primaryScreen()
+        if screen is not None:
+            avail = screen.availableGeometry()
+            target_w = min(1280, max(640, int(avail.width() * 0.92)))
+            target_h = min(840, max(480, int(avail.height() * 0.92)))
+            self.resize(target_w, target_h)
+        else:
+            self.resize(1240, 820)
         icon_path = _resolve_icon_path()
         if icon_path is not None:
             self.setWindowIcon(QIcon(str(icon_path)))
@@ -489,8 +506,9 @@ class DarkRoomVaultWindow(QMainWindow):
         root_layout.setContentsMargins(14, 12, 14, 12)
         root_layout.setSpacing(10)
 
-        # Header bar
+        # Header bar (2-row responsive controls so scaling never overflows horizontally)
         header = QHBoxLayout()
+        header.setSpacing(12)
         title_box = QVBoxLayout()
         title_lbl = QLabel("Dark Room Vault")
         title_font = QFont()
@@ -500,23 +518,45 @@ class DarkRoomVaultWindow(QMainWindow):
         subtitle_lbl = QLabel(
             "Sign in via browser, mirror your Lightroom folders & albums, and split RAW originals from edited JPEGs onto your local drive or SSD."
         )
+        subtitle_lbl.setWordWrap(True)
+        subtitle_lbl.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         subtitle_lbl.setStyleSheet("color: #9aa4b2; font-size: 9.5pt;")
         title_box.addWidget(title_lbl)
         title_box.addWidget(subtitle_lbl)
         header.addLayout(title_box, stretch=1)
 
+        header_controls = QVBoxLayout()
+        header_controls.setSpacing(6)
+
+        status_row = QHBoxLayout()
+        status_row.setSpacing(8)
+        status_row.addStretch()
+
         self.status_badge = QLabel("Not Connected")
         self.status_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.status_badge.setMinimumWidth(190)
+        self.status_badge.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         self.status_badge.setStyleSheet(
             "background-color: #2b2226; color: #f87171; border: 1px solid #5c2d35; border-radius: 14px; padding: 5px 12px; font-weight: 600;"
         )
-        header.addWidget(self.status_badge)
+        status_row.addWidget(self.status_badge)
+
+        self.load_lib_btn = QPushButton("Load Library")
+        self.load_lib_btn.clicked.connect(self._on_load_library)
+        status_row.addWidget(self.load_lib_btn)
+
+        self.signout_btn = QPushButton("Sign Out")
+        self.signout_btn.clicked.connect(self._on_sign_out)
+        status_row.addWidget(self.signout_btn)
+        header_controls.addLayout(status_row)
+
+        auth_row = QHBoxLayout()
+        auth_row.setSpacing(8)
+        auth_row.addStretch()
 
         self.signin_btn = QPushButton("1. Sign In via Browser")
         self.signin_btn.setObjectName("primaryBtn")
         self.signin_btn.clicked.connect(self._on_sign_in)
-        header.addWidget(self.signin_btn)
+        auth_row.addWidget(self.signin_btn)
 
         self.capture_btn = QPushButton("2. Capture Session (After Login)")
         self.capture_btn.setObjectName("successBtn")
@@ -525,24 +565,21 @@ class DarkRoomVaultWindow(QMainWindow):
             "Click after you finish signing in and your Lightroom photos appear in Chrome."
         )
         self.capture_btn.clicked.connect(self._on_capture_session_ready)
-        header.addWidget(self.capture_btn)
+        auth_row.addWidget(self.capture_btn)
+        header_controls.addLayout(auth_row)
 
-        self.load_lib_btn = QPushButton("Load Library")
-        self.load_lib_btn.clicked.connect(self._on_load_library)
-        header.addWidget(self.load_lib_btn)
-
-        self.signout_btn = QPushButton("Sign Out")
-        self.signout_btn.clicked.connect(self._on_sign_out)
-        header.addWidget(self.signout_btn)
+        header.addLayout(header_controls)
 
         root_layout.addLayout(header)
 
         # Main splitter
         splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.setChildrenCollapsible(False)
         root_layout.addWidget(splitter, stretch=1)
 
         # Left pane: Folder & Album tree
         left_group = QGroupBox("1. Lightroom Folders & Albums")
+        left_group.setMinimumWidth(240)
         left_layout = QVBoxLayout(left_group)
 
         filter_row = QHBoxLayout()
@@ -552,29 +589,34 @@ class DarkRoomVaultWindow(QMainWindow):
         filter_row.addWidget(self.tree_filter)
         left_layout.addLayout(filter_row)
 
-        tree_btns = QHBoxLayout()
+        tree_btns = QGridLayout()
+        tree_btns.setSpacing(6)
         self.select_all_btn = QPushButton("Select All")
         self.select_all_btn.clicked.connect(lambda: self._set_all_checked(True))
         self.deselect_all_btn = QPushButton("Clear")
         self.deselect_all_btn.clicked.connect(lambda: self._set_all_checked(False))
         self.expand_btn = QPushButton("Expand")
         self.collapse_btn = QPushButton("Collapse")
-        tree_btns.addWidget(self.select_all_btn)
-        tree_btns.addWidget(self.deselect_all_btn)
-        tree_btns.addWidget(self.expand_btn)
-        tree_btns.addWidget(self.collapse_btn)
+        tree_btns.addWidget(self.select_all_btn, 0, 0)
+        tree_btns.addWidget(self.deselect_all_btn, 0, 1)
+        tree_btns.addWidget(self.expand_btn, 1, 0)
+        tree_btns.addWidget(self.collapse_btn, 1, 1)
         left_layout.addLayout(tree_btns)
 
         self.album_tree = QTreeWidget()
         self.album_tree.setHeaderLabels(["Folder / Album", "Type"])
-        self.album_tree.setColumnWidth(0, 320)
+        self.album_tree.setMinimumHeight(140)
+        tree_header = self.album_tree.header()
+        tree_header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        tree_header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         self.album_tree.itemChanged.connect(self._invalidate_plan)
         self.expand_btn.clicked.connect(self.album_tree.expandAll)
         self.collapse_btn.clicked.connect(self.album_tree.collapseAll)
         left_layout.addWidget(self.album_tree, stretch=1)
 
-        self.include_unsorted_chk = QCheckBox(
-            "Also download Unsorted photos (cloud photos not in any album)"
+        self.include_unsorted_chk = QCheckBox("Include Unsorted photos (no album)")
+        self.include_unsorted_chk.setToolTip(
+            "Also download cloud photos that are not assigned to any album."
         )
         self.include_unsorted_chk.setChecked(
             _safe_bool(self._saved_settings.get("include_unsorted"), False)
@@ -587,8 +629,8 @@ class DarkRoomVaultWindow(QMainWindow):
         # Right pane: Destination, settings, progress, logs
         right_container = QWidget()
         right_layout = QVBoxLayout(right_container)
-        right_layout.setContentsMargins(0, 0, 0, 0)
-        right_layout.setSpacing(10)
+        right_layout.setContentsMargins(0, 0, 6, 0)
+        right_layout.setSpacing(8)
 
         # Destination card
         dest_group = QGroupBox("2. Local Drive / SSD Destination")
@@ -638,7 +680,9 @@ class DarkRoomVaultWindow(QMainWindow):
         self.raw_dir_edit = QLineEdit(
             _safe_str(self._saved_settings.get("raw_subfolder_name"), "RAW")
         )
-        self.raw_dir_edit.setMaximumWidth(180)
+        edit_w = max(180, QFontMetrics(QApplication.font()).horizontalAdvance("Originals_NonRAW") + 60)
+        self.raw_dir_edit.setMinimumWidth(120)
+        self.raw_dir_edit.setMaximumWidth(edit_w)
         self.raw_dir_edit.textChanged.connect(self._on_settings_changed)
         raw_row.addWidget(self.dl_originals_chk)
         raw_row.addStretch()
@@ -654,7 +698,8 @@ class DarkRoomVaultWindow(QMainWindow):
         self.jpeg_dir_edit = QLineEdit(
             _safe_str(self._saved_settings.get("jpeg_edits_subfolder_name"), "JPEG_Edits")
         )
-        self.jpeg_dir_edit.setMaximumWidth(180)
+        self.jpeg_dir_edit.setMinimumWidth(120)
+        self.jpeg_dir_edit.setMaximumWidth(edit_w)
         self.jpeg_dir_edit.textChanged.connect(self._on_settings_changed)
         jpeg_row.addWidget(self.dl_jpegs_chk)
         jpeg_row.addStretch()
@@ -666,14 +711,18 @@ class DarkRoomVaultWindow(QMainWindow):
         self.other_dir_edit = QLineEdit(
             _safe_str(self._saved_settings.get("other_originals_subfolder_name"), "Originals_NonRAW")
         )
-        self.other_dir_edit.setMaximumWidth(180)
+        self.other_dir_edit.setMinimumWidth(120)
+        self.other_dir_edit.setMaximumWidth(edit_w)
+        self.other_dir_edit.setCursorPosition(0)
         self.other_dir_edit.textChanged.connect(self._on_settings_changed)
         other_row.addWidget(other_lbl)
         other_row.addStretch()
         other_row.addWidget(self.other_dir_edit)
         opts_form.addRow(other_row)
 
-        flags_row = QHBoxLayout()
+        flags_grid = QGridLayout()
+        flags_grid.setHorizontalSpacing(14)
+        flags_grid.setVerticalSpacing(4)
         self.fullsize_chk = QCheckBox("Request full-res edited JPEGs (auto-fallback to 2560/2048px)")
         self.fullsize_chk.setChecked(
             _safe_bool(self._saved_settings.get("request_fullsize_generation"), True)
@@ -689,10 +738,11 @@ class DarkRoomVaultWindow(QMainWindow):
             _safe_bool(self._saved_settings.get("save_metadata_json"), False)
         )
         self.metadata_chk.toggled.connect(self._on_settings_changed)
-        flags_row.addWidget(self.fullsize_chk)
-        flags_row.addWidget(self.skip_existing_chk)
-        flags_row.addWidget(self.metadata_chk)
-        opts_form.addRow(flags_row)
+        flags_grid.addWidget(self.fullsize_chk, 0, 0, 1, 2)
+        flags_grid.addWidget(self.skip_existing_chk, 1, 0)
+        flags_grid.addWidget(self.metadata_chk, 1, 1)
+        flags_grid.setColumnStretch(2, 1)
+        opts_form.addRow(flags_grid)
 
         workers_row = QHBoxLayout()
         workers_lbl = QLabel("Parallel download workers:")
@@ -700,7 +750,9 @@ class DarkRoomVaultWindow(QMainWindow):
         self.workers_spin.setRange(1, 8)
         initial_workers = _safe_int(self._saved_settings.get("max_workers"), 3, 1, 8)
         self.workers_spin.setValue(initial_workers)
-        self.workers_spin.setMaximumWidth(65)
+        self.workers_spin.setMinimumWidth(
+            max(56, self.workers_spin.fontMetrics().horizontalAdvance("88") + 36)
+        )
         self.worker_desk_widget = WorkerDeskWidget(
             max_workers=8,
             active_workers=initial_workers,
@@ -760,7 +812,9 @@ class DarkRoomVaultWindow(QMainWindow):
         self.speed_spin.setKeyboardTracking(False)
         self.speed_spin.setSpecialValueText("Unlimited")
         self.speed_spin.setSuffix(" Mbps")
-        self.speed_spin.setMinimumWidth(120)
+        self.speed_spin.setMinimumWidth(
+            max(115, self.speed_spin.fontMetrics().horizontalAdvance("Unlimited Mbps") + 32)
+        )
         self.speed_spin.setValue(self._last_mbps_setting)
         self.speed_spin.valueChanged.connect(self._on_speed_spin_changed)
 
@@ -780,12 +834,14 @@ class DarkRoomVaultWindow(QMainWindow):
         sync_layout.addLayout(speed_row)
 
         self.stats_lbl = QLabel("Ready.")
+        self.stats_lbl.setWordWrap(True)
         self.stats_lbl.setStyleSheet("color: #cbd5e1; font-size: 9.5pt;")
         sync_layout.addWidget(self.stats_lbl)
         right_layout.addWidget(sync_group)
 
         # Output Tabs
         self.output_tabs = QTabWidget()
+        self.output_tabs.setMinimumHeight(140)
         self.plan_text = QPlainTextEdit()
         self.plan_text.setReadOnly(True)
         self.plan_text.setPlaceholderText(
@@ -797,8 +853,16 @@ class DarkRoomVaultWindow(QMainWindow):
         self.output_tabs.addTab(self.log_text, "Activity Log")
         right_layout.addWidget(self.output_tabs, stretch=1)
 
-        splitter.addWidget(right_container)
-        splitter.setSizes([430, 780])
+        right_scroll = QScrollArea()
+        right_scroll.setWidgetResizable(True)
+        right_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        right_scroll.setWidget(right_container)
+        right_scroll.setMinimumWidth(380)
+        splitter.addWidget(right_scroll)
+        splitter.setStretchFactor(0, 1)
+        splitter.setStretchFactor(1, 2)
+        total_w = max(800, self.width())
+        splitter.setSizes([int(total_w * 0.34), int(total_w * 0.66)])
 
         footer_row = QHBoxLayout()
         version_lbl = QLabel(f"Dark Room Vault ({RELEASE_LABEL})")
@@ -1602,6 +1666,10 @@ def _resolve_icon_path() -> Path | None:
 
 def run_gui() -> int:
     """Launch the PySide6 desktop GUI."""
+    if QApplication.instance() is None:
+        QGuiApplication.setHighDpiScaleFactorRoundingPolicy(
+            Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
+        )
     app = QApplication.instance() or QApplication([])
     app.setStyleSheet(_DARK_STYLESHEET)
     icon_path = _resolve_icon_path()

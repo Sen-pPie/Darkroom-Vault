@@ -7,6 +7,7 @@ Complete update history from the initial build through **Alpha 2.0**.
 - Fixed Unsorted photo detection so photos in unchecked albums stay excluded from `Unsorted_No_Album`, and ensured Sign Out clears legacy cached sessions too.
 - Improved Stop and Pause responsiveness across library loading, dry-run scans, retries, and long pauses with clean cancellation and safe settings recovery.
 - Expanded saved preferences to remember your organization checkboxes and custom subfolder names alongside destination, speed limit, and worker count.
+- Improved high-DPI and Windows magnification responsiveness with screen-aware sizing, a scrollable controls pane, word-wrapped header/status labels, and font-scaled animated widgets.
 
 ## Alpha 1.0 — Dark Room Vault Standalone Windows Release & Changelog
 - Branded the application as Dark Room Vault (Alpha 1.0) with a custom fox application icon.
