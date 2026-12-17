@@ -40,8 +40,8 @@
 ### Setup from Source (Windows PowerShell)
 
 ```powershell
-git clone https://github.com/<your-username>/dark-room-vault.git
-cd dark-room-vault
+git clone https://github.com/Sen-pPie/Darkroom-Vault.git
+cd Darkroom-Vault
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
 ```

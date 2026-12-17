@@ -18,6 +18,7 @@ Write-Host "3/5 Building standalone folder bundle (Alpha 1.0)..."
     --onedir `
     --name "DarkRoomVault" `
     --icon ".\assets\dark_room_vault.ico" `
+    --version-file ".\scripts\file_version_info.txt" `
     --add-data ".\assets\dark_room_vault.ico;assets" `
     --collect-all "playwright" `
     --hidden-import "dark_room_vault" `
@@ -66,6 +67,7 @@ Compress-Archive -Path "$ReleaseDir\*" -DestinationPath ".\dist\DarkRoomVault-Al
     --onefile `
     --name "DarkRoomVault-Alpha1.0-Standalone" `
     --icon ".\assets\dark_room_vault.ico" `
+    --version-file ".\scripts\file_version_info.txt" `
     --add-data ".\assets\dark_room_vault.ico;assets" `
     --collect-all "playwright" `
     --hidden-import "dark_room_vault" `
