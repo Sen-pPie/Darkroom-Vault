@@ -549,7 +549,7 @@ def test_gui_window_instantiates_offscreen(
     app = QApplication.instance() or QApplication([])
     _ = app
     win = DarkRoomVaultWindow(settings_path=tmp_path / "settings.json")
-    assert win.windowTitle() == "Dark Room Vault (Alpha 1.0)"
+    assert win.windowTitle() == "Dark Room Vault (Alpha 2.0)"
     assert win.footer_lbl.text() == "Made with love by Sen Yugen"
     assert win.changelog_btn.text() == "Changelog"
     dlg = win._build_changelog_dialog()
@@ -557,6 +557,7 @@ def test_gui_window_instantiates_offscreen(
     browser = dlg.findChild(QTextBrowser)
     assert browser is not None
     plain = browser.toPlainText()
+    assert "Alpha 2.0" in plain
     assert "Alpha 1.0" in plain
     assert "Build 0.1" in plain
     dlg.close()
@@ -673,3 +674,99 @@ def test_fox_scouts_back_and_forth_with_magnifying_glass_when_scanning(
     w.stop_scanning()
     assert w._state == "idle"
     w.close()
+
+
+def test_unsorted_excludes_assets_from_unchecked_albums(tmp_path: Path) -> None:
+    from dark_room_vault.models import AlbumNode, AssetRecord
+
+    class FakeClient:
+        def list_album_assets(self, aid: str) -> list[AssetRecord]:
+            if aid == "alb-selected":
+                return [AssetRecord(id="a1", filename="selected.jpg")]
+            if aid == "alb-unchecked":
+                return [AssetRecord(id="a2", filename="in_other_album.jpg")]
+            return []
+
+        def list_all_assets(self) -> list[AssetRecord]:
+            return [
+                AssetRecord(id="a1", filename="selected.jpg"),
+                AssetRecord(id="a2", filename="in_other_album.jpg"),
+                AssetRecord(id="a3", filename="true_unsorted.jpg"),
+            ]
+
+    nodes_by_id = {
+        "alb-selected": AlbumNode(id="alb-selected", name="Selected", subtype="collection", relative_path=Path("Selected")),
+        "alb-unchecked": AlbumNode(id="alb-unchecked", name="Unchecked", subtype="collection", relative_path=Path("Unchecked")),
+    }
+    cfg = SyncConfig(destination_dir=tmp_path, selected_album_ids={"alb-selected"}, include_unsorted=True)
+    plan = build_sync_plan(FakeClient(), nodes_by_id, cfg)  # type: ignore[arg-type]
+    unsorted_ids = {t.asset.id for t in plan.tasks if t.album_id == "__unsorted__"}
+    assert unsorted_ids == {"a3"}
+
+
+def test_gui_resilience_dry_run_cancel_and_full_settings_persistence(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import json
+    import threading
+    from PySide6.QtWidgets import QApplication
+    from dark_room_vault.gui import DarkRoomVaultWindow, PlanWorker
+    from dark_room_vault.models import AlbumNode, AssetRecord, DownloadTask, SyncPlan, SyncStats
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    _ = QApplication.instance() or QApplication([])
+
+    # 1. Corrupted settings should fall back gracefully
+    bad_settings = tmp_path / "bad.json"
+    bad_settings.write_text(json.dumps({"max_download_mbps": "bad", "max_workers": "nope"}), encoding="utf-8")
+    win_bad = DarkRoomVaultWindow(settings_path=bad_settings)
+    assert win_bad.speed_spin.value() == 0
+    assert win_bad.workers_spin.value() == 3
+    win_bad.close()
+
+    # 2. Organization checkboxes & subfolder names persist across restarts
+    settings_file = tmp_path / "prefs.json"
+    win = DarkRoomVaultWindow(settings_path=settings_file)
+    win.raw_dir_edit.setText("Camera_RAW")
+    win.metadata_chk.setChecked(True)
+    win.include_unsorted_chk.setChecked(True)
+    win.close()
+
+    win2 = DarkRoomVaultWindow(settings_path=settings_file)
+    assert win2.raw_dir_edit.text() == "Camera_RAW"
+    assert win2.metadata_chk.isChecked() is True
+    assert win2.include_unsorted_chk.isChecked() is True
+
+    # 3. _on_sync_finished clears last_plan and _render_plan_during_sync preserves pause state
+    monkeypatch.setattr("PySide6.QtWidgets.QMessageBox.information", lambda *a, **kw: None)
+    win2._pause_event.set()
+    win2._render_plan_during_sync(SyncPlan(tasks=[]))
+    assert win2.creature_widget._state == "paused"
+    win2._pause_event.clear()
+
+    win2.last_plan = SyncPlan(
+        tasks=[DownloadTask(asset=AssetRecord(id="x", filename="x.jpg"), album_id="a", album_rel_path=Path("a"), role="other_original", target_path=tmp_path / "x.jpg")]
+    )
+    win2._on_sync_finished(SyncStats(total=1, completed=1, downloaded=1))
+    assert win2.last_plan is None
+
+    # 4. Cancelled PlanWorker emits cancelled (not failed) and creates no manifest on dry run
+    dry_dest = tmp_path / "NeverCreatedDryRun"
+    ev = threading.Event()
+    ev.set()
+    pw = PlanWorker(
+        AuthSession(access_token="t", api_key="k", catalog_id="c"),
+        {"a": AlbumNode(id="a", name="A", subtype="collection", relative_path=Path("A"))},
+        SyncConfig(destination_dir=dry_dest, selected_album_ids={"a"}),
+        ev,
+    )
+    cancelled_msgs: list[str] = []
+    failed_msgs: list[str] = []
+    pw.cancelled.connect(cancelled_msgs.append)
+    pw.failed.connect(failed_msgs.append)
+    pw.run()
+    assert len(cancelled_msgs) == 1
+    assert failed_msgs == []
+    assert not (dry_dest / MANIFEST_FILENAME).exists()
+    win2.close()

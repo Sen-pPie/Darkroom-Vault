@@ -200,9 +200,25 @@ def build_sync_plan(
     if config.include_unsorted:
         if cancel_event and cancel_event.is_set():
             raise InterruptedError("Plan generation cancelled.")
+        selected_id_set = {album.id for album in selected_albums}
+        other_albums = [
+            node
+            for node in nodes_by_id.values()
+            if not node.is_folder and node.id not in selected_id_set
+        ]
+        seen_in_any_album = set(seen_in_albums)
+        for idx, album in enumerate(other_albums, start=1):
+            if cancel_event and cancel_event.is_set():
+                raise InterruptedError("Plan generation cancelled.")
+            emit(
+                f"Checking remaining album {idx}/{len(other_albums)} to exclude from Unsorted: {album.name}"
+            )
+            for asset in client.list_album_assets(album.id):
+                seen_in_any_album.add(asset.id)
+
         emit("Scanning catalog for photos not assigned to any album...")
         all_assets = client.list_all_assets()
-        unsorted = [a for a in all_assets if a.id not in seen_in_albums]
+        unsorted = [a for a in all_assets if a.id not in seen_in_any_album]
         if unsorted:
             unsorted_rel = Path(
                 sanitize_path_component(config.unsorted_folder_name, fallback="Unsorted")
@@ -326,7 +342,7 @@ class SyncRunner:
     ) -> None:
         self.session = session
         self.config = config
-        self._client_factory = client_factory or (lambda s: LightroomClient(s))
+        self._client_factory = client_factory
 
     def run(
         self,
@@ -352,7 +368,10 @@ class SyncRunner:
         def get_thread_client() -> LightroomClient:
             cli = getattr(thread_local, "client", None)
             if cli is None:
-                cli = self._client_factory(self.session)
+                if self._client_factory is not None:
+                    cli = self._client_factory(self.session)
+                else:
+                    cli = LightroomClient(self.session, cancel_event=effective_cancel)
                 thread_local.client = cli
                 with clients_lock:
                     created_clients.append(cli)
@@ -454,6 +473,7 @@ class SyncRunner:
                         file_size=written,
                         rendition_type=rendition_used,
                     )
+                task.is_already_synced = True
 
                 with stats_lock:
                     stats.completed += 1

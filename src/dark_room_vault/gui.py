@@ -165,12 +165,39 @@ QTabBar::tab:selected {
 """
 
 
+def _safe_int(value: object, default: int, minimum: int, maximum: int) -> int:
+    try:
+        parsed = int(float(value)) if value is not None and value != "" else default
+    except (TypeError, ValueError):
+        return default
+    return max(minimum, min(maximum, parsed))
+
+
+def _safe_bool(value: object, default: bool) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        low = value.strip().lower()
+        if low in {"true", "1", "yes"}:
+            return True
+        if low in {"false", "0", "no"}:
+            return False
+    return default
+
+
+def _safe_str(value: object, default: str) -> str:
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return default
+
+
 class AuthWorker(QObject):
     """Background worker for clean browser sign-in and CDP session capture."""
 
     status = Signal(str)
     browser_opened = Signal()
     finished_ok = Signal(object)
+    cancelled = Signal(str)
     failed = Signal(str)
 
     def __init__(
@@ -188,7 +215,9 @@ class AuthWorker(QObject):
 
             def verify(candidate: AuthSession) -> AuthSession | None:
                 try:
-                    with LightroomClient(candidate, timeout=20.0) as client:
+                    with LightroomClient(
+                        candidate, timeout=20.0, cancel_event=self.cancel_event
+                    ) as client:
                         return client.verify_and_fill_catalog()
                 except Exception:
                     return None
@@ -203,6 +232,8 @@ class AuthWorker(QObject):
             )
             save_session(session)
             self.finished_ok.emit(session)
+        except InterruptedError as exc:
+            self.cancelled.emit(str(exc) or "Sign-in cancelled.")
         except Exception as exc:
             self.failed.emit(str(exc))
 
@@ -212,30 +243,42 @@ class LoadLibraryWorker(QObject):
 
     status = Signal(str)
     finished_ok = Signal(object, object, object, object)  # session, roots, nodes_by_id, estimate
+    cancelled = Signal(str)
     auth_expired = Signal(str)
     failed = Signal(str)
 
-    def __init__(self, session: AuthSession) -> None:
+    def __init__(self, session: AuthSession, cancel_event: threading.Event | None = None) -> None:
         super().__init__()
         self.session = session
+        self.cancel_event = cancel_event
 
     def run(self) -> None:
         try:
+            if self.cancel_event and self.cancel_event.is_set():
+                raise InterruptedError("Library load cancelled.")
             self.status.emit("Connecting to Adobe Lightroom catalog...")
-            with LightroomClient(self.session) as client:
+            with LightroomClient(self.session, cancel_event=self.cancel_event) as client:
                 verified = client.verify_and_fill_catalog()
                 save_session(verified)
+                if self.cancel_event and self.cancel_event.is_set():
+                    raise InterruptedError("Library load cancelled.")
                 self.status.emit("Fetching Lightroom Folders and Albums...")
                 nodes = client.list_albums(verified.catalog_id)
                 roots, nodes_by_id = build_album_tree(nodes)
                 self.status.emit("Reading cloud photo counts & sample sizes...")
                 try:
                     estimate = client.estimate_catalog_storage(
-                        verified.catalog_id, sample_only=True
+                        verified.catalog_id,
+                        sample_only=True,
+                        cancel_event=self.cancel_event,
                     )
+                except InterruptedError:
+                    raise
                 except Exception:
                     estimate = None
                 self.finished_ok.emit(verified, roots, nodes_by_id, estimate)
+        except InterruptedError as exc:
+            self.cancelled.emit(str(exc) or "Library load cancelled.")
         except LightroomAuthExpiredError as exc:
             self.auth_expired.emit(str(exc))
         except Exception as exc:
@@ -256,7 +299,7 @@ class CloudSizeWorker(QObject):
 
     def run(self) -> None:
         try:
-            with LightroomClient(self.session) as client:
+            with LightroomClient(self.session, cancel_event=self.cancel_event) as client:
                 estimate = client.estimate_catalog_storage(
                     self.session.catalog_id,
                     sample_only=False,
@@ -275,6 +318,7 @@ class PlanWorker(QObject):
 
     status = Signal(str)
     finished_ok = Signal(object)
+    cancelled = Signal(str)
     auth_expired = Signal(str)
     failed = Signal(str)
 
@@ -294,8 +338,10 @@ class PlanWorker(QObject):
     def run(self) -> None:
         manifest: ManifestStore | None = None
         try:
-            manifest = ManifestStore(self.config.destination_dir / MANIFEST_FILENAME)
-            with LightroomClient(self.session) as client:
+            manifest_path = self.config.destination_dir / MANIFEST_FILENAME
+            if manifest_path.exists():
+                manifest = ManifestStore(manifest_path)
+            with LightroomClient(self.session, cancel_event=self.cancel_event) as client:
                 plan = build_sync_plan(
                     client,
                     self.nodes_by_id,
@@ -305,6 +351,8 @@ class PlanWorker(QObject):
                     cancel_event=self.cancel_event,
                 )
             self.finished_ok.emit(plan)
+        except InterruptedError as exc:
+            self.cancelled.emit(str(exc) or "Plan preview cancelled.")
         except LightroomAuthExpiredError as exc:
             self.auth_expired.emit(str(exc))
         except Exception as exc:
@@ -321,6 +369,7 @@ class SyncWorker(QObject):
     plan_ready = Signal(object)
     progress = Signal(object, str)  # SyncStats, message
     finished_ok = Signal(object)  # SyncStats
+    cancelled = Signal(str)
     auth_expired = Signal(str)
     failed = Signal(str)
 
@@ -352,7 +401,7 @@ class SyncWorker(QObject):
             plan = self.existing_plan
             if plan is None:
                 self.status.emit("Building download & organization plan...")
-                with LightroomClient(self.session) as client:
+                with LightroomClient(self.session, cancel_event=self.cancel_event) as client:
                     plan = build_sync_plan(
                         client,
                         self.nodes_by_id,
@@ -373,6 +422,8 @@ class SyncWorker(QObject):
                 progress_callback=lambda s, m: self.progress.emit(s, m),
             )
             self.finished_ok.emit(stats)
+        except InterruptedError as exc:
+            self.cancelled.emit(str(exc) or "Sync cancelled.")
         except LightroomAuthExpiredError as exc:
             self.auth_expired.emit(str(exc))
         except Exception as exc:
@@ -398,8 +449,8 @@ class DarkRoomVaultWindow(QMainWindow):
 
         self._settings_path = settings_path
         self._saved_settings = load_ui_settings(self._settings_path)
-        initial_mbps = int(float(self._saved_settings.get("max_download_mbps") or 0))
-        self._last_mbps_setting = max(0, initial_mbps)
+        initial_mbps = _safe_int(self._saved_settings.get("max_download_mbps"), 0, 0, 5000)
+        self._last_mbps_setting = initial_mbps
 
         self.session: AuthSession | None = load_session()
         self.roots: list[AlbumNode] = []
@@ -525,7 +576,10 @@ class DarkRoomVaultWindow(QMainWindow):
         self.include_unsorted_chk = QCheckBox(
             "Also download Unsorted photos (cloud photos not in any album)"
         )
-        self.include_unsorted_chk.toggled.connect(self._invalidate_plan)
+        self.include_unsorted_chk.setChecked(
+            _safe_bool(self._saved_settings.get("include_unsorted"), False)
+        )
+        self.include_unsorted_chk.toggled.connect(self._on_settings_changed)
         left_layout.addWidget(self.include_unsorted_chk)
 
         splitter.addWidget(left_group)
@@ -577,9 +631,13 @@ class DarkRoomVaultWindow(QMainWindow):
 
         raw_row = QHBoxLayout()
         self.dl_originals_chk = QCheckBox("Download Original RAW files into subfolder:")
-        self.dl_originals_chk.setChecked(True)
+        self.dl_originals_chk.setChecked(
+            _safe_bool(self._saved_settings.get("download_originals"), True)
+        )
         self.dl_originals_chk.toggled.connect(self._on_settings_changed)
-        self.raw_dir_edit = QLineEdit("RAW")
+        self.raw_dir_edit = QLineEdit(
+            _safe_str(self._saved_settings.get("raw_subfolder_name"), "RAW")
+        )
         self.raw_dir_edit.setMaximumWidth(180)
         self.raw_dir_edit.textChanged.connect(self._on_settings_changed)
         raw_row.addWidget(self.dl_originals_chk)
@@ -589,9 +647,13 @@ class DarkRoomVaultWindow(QMainWindow):
 
         jpeg_row = QHBoxLayout()
         self.dl_jpegs_chk = QCheckBox("Download Edited JPEGs into subfolder:")
-        self.dl_jpegs_chk.setChecked(True)
+        self.dl_jpegs_chk.setChecked(
+            _safe_bool(self._saved_settings.get("download_jpeg_edits"), True)
+        )
         self.dl_jpegs_chk.toggled.connect(self._on_settings_changed)
-        self.jpeg_dir_edit = QLineEdit("JPEG_Edits")
+        self.jpeg_dir_edit = QLineEdit(
+            _safe_str(self._saved_settings.get("jpeg_edits_subfolder_name"), "JPEG_Edits")
+        )
         self.jpeg_dir_edit.setMaximumWidth(180)
         self.jpeg_dir_edit.textChanged.connect(self._on_settings_changed)
         jpeg_row.addWidget(self.dl_jpegs_chk)
@@ -601,7 +663,9 @@ class DarkRoomVaultWindow(QMainWindow):
 
         other_row = QHBoxLayout()
         other_lbl = QLabel("Non-RAW originals (JPG/HEIC/Video) subfolder:")
-        self.other_dir_edit = QLineEdit("Originals_NonRAW")
+        self.other_dir_edit = QLineEdit(
+            _safe_str(self._saved_settings.get("other_originals_subfolder_name"), "Originals_NonRAW")
+        )
         self.other_dir_edit.setMaximumWidth(180)
         self.other_dir_edit.textChanged.connect(self._on_settings_changed)
         other_row.addWidget(other_lbl)
@@ -611,12 +675,20 @@ class DarkRoomVaultWindow(QMainWindow):
 
         flags_row = QHBoxLayout()
         self.fullsize_chk = QCheckBox("Request full-res edited JPEGs (auto-fallback to 2560/2048px)")
-        self.fullsize_chk.setChecked(True)
+        self.fullsize_chk.setChecked(
+            _safe_bool(self._saved_settings.get("request_fullsize_generation"), True)
+        )
+        self.fullsize_chk.toggled.connect(self._on_settings_changed)
         self.skip_existing_chk = QCheckBox("Resume / skip existing")
-        self.skip_existing_chk.setChecked(True)
-        self.skip_existing_chk.toggled.connect(self._invalidate_plan)
+        self.skip_existing_chk.setChecked(
+            _safe_bool(self._saved_settings.get("skip_existing"), True)
+        )
+        self.skip_existing_chk.toggled.connect(self._on_settings_changed)
         self.metadata_chk = QCheckBox("Save JSON metadata")
-        self.metadata_chk.setChecked(False)
+        self.metadata_chk.setChecked(
+            _safe_bool(self._saved_settings.get("save_metadata_json"), False)
+        )
+        self.metadata_chk.toggled.connect(self._on_settings_changed)
         flags_row.addWidget(self.fullsize_chk)
         flags_row.addWidget(self.skip_existing_chk)
         flags_row.addWidget(self.metadata_chk)
@@ -626,7 +698,7 @@ class DarkRoomVaultWindow(QMainWindow):
         workers_lbl = QLabel("Parallel download workers:")
         self.workers_spin = QSpinBox()
         self.workers_spin.setRange(1, 8)
-        initial_workers = max(1, min(8, int(self._saved_settings.get("max_workers") or 3)))
+        initial_workers = _safe_int(self._saved_settings.get("max_workers"), 3, 1, 8)
         self.workers_spin.setValue(initial_workers)
         self.workers_spin.setMaximumWidth(65)
         self.worker_desk_widget = WorkerDeskWidget(
@@ -685,6 +757,7 @@ class DarkRoomVaultWindow(QMainWindow):
         self.speed_spin = QSpinBox()
         self.speed_spin.setRange(0, 5000)
         self.speed_spin.setSingleStep(10)
+        self.speed_spin.setKeyboardTracking(False)
         self.speed_spin.setSpecialValueText("Unlimited")
         self.speed_spin.setSuffix(" Mbps")
         self.speed_spin.setMinimumWidth(120)
@@ -808,6 +881,7 @@ class DarkRoomVaultWindow(QMainWindow):
     def _on_settings_changed(self) -> None:
         self._invalidate_plan()
         self._update_path_example()
+        self._persist_ui_settings()
 
     def _on_dest_changed(self) -> None:
         self._invalidate_plan()
@@ -821,6 +895,19 @@ class DarkRoomVaultWindow(QMainWindow):
             self._saved_settings["destination_dir"] = dest
         self._saved_settings["max_download_mbps"] = self.speed_spin.value()
         self._saved_settings["max_workers"] = self.workers_spin.value()
+        self._saved_settings["include_unsorted"] = self.include_unsorted_chk.isChecked()
+        self._saved_settings["download_originals"] = self.dl_originals_chk.isChecked()
+        self._saved_settings["download_jpeg_edits"] = self.dl_jpegs_chk.isChecked()
+        self._saved_settings["raw_subfolder_name"] = self.raw_dir_edit.text().strip() or "RAW"
+        self._saved_settings["jpeg_edits_subfolder_name"] = (
+            self.jpeg_dir_edit.text().strip() or "JPEG_Edits"
+        )
+        self._saved_settings["other_originals_subfolder_name"] = (
+            self.other_dir_edit.text().strip() or "Originals_NonRAW"
+        )
+        self._saved_settings["request_fullsize_generation"] = self.fullsize_chk.isChecked()
+        self._saved_settings["skip_existing"] = self.skip_existing_chk.isChecked()
+        self._saved_settings["save_metadata_json"] = self.metadata_chk.isChecked()
         try:
             save_ui_settings(self._saved_settings, self._settings_path)
         except Exception:
@@ -1099,24 +1186,39 @@ class DarkRoomVaultWindow(QMainWindow):
 
     def _cleanup_thread(self) -> None:
         if self._active_thread is not None:
-            self._active_thread.quit()
-            self._active_thread.wait(3000)
+            thread = self._active_thread
+            thread.quit()
+            if not thread.wait(8000):
+                self._cancel_event.set()
+                thread.quit()
+                while thread.isRunning():
+                    QApplication.processEvents()
+                    if thread.wait(100):
+                        break
             self._active_thread = None
             self._active_worker = None
 
     def _cleanup_size_thread(self) -> None:
         self._size_cancel_event.set()
         if self._size_thread is not None:
-            self._size_thread.quit()
-            self._size_thread.wait(3000)
+            thread = self._size_thread
+            thread.quit()
+            if not thread.wait(5000):
+                while thread.isRunning():
+                    QApplication.processEvents()
+                    if thread.wait(100):
+                        break
             self._size_thread = None
             self._size_worker = None
+        self.scan_size_btn.setText("Measure Exact Size")
+        self.scan_size_btn.setEnabled(bool(self.session and self.session.is_complete()))
 
     def closeEvent(self, event) -> None:  # type: ignore[override]
         self._persist_ui_settings()
         self._speed_poll_timer.stop()
         self._cleanup_size_thread()
         self._cancel_event.set()
+        self._pause_event.clear()
         self._cleanup_thread()
         super().closeEvent(event)
 
@@ -1133,6 +1235,7 @@ class DarkRoomVaultWindow(QMainWindow):
         worker.status.connect(self._append_log)
         worker.browser_opened.connect(self._on_browser_opened)
         worker.finished_ok.connect(self._on_auth_success)
+        worker.cancelled.connect(self._on_worker_cancelled)
         worker.failed.connect(self._on_worker_error)
         thread.start()
 
@@ -1175,14 +1278,16 @@ class DarkRoomVaultWindow(QMainWindow):
             QMessageBox.information(self, "Sign In Required", "Please sign in via Browser first.")
             return
         self._cleanup_size_thread()
+        self._cancel_event.clear()
         self._set_busy(True)
         self.creature_widget.start_scanning("Scanning Lightroom folders & albums...")
         self.output_tabs.setCurrentWidget(self.log_text)
 
-        worker = LoadLibraryWorker(self.session)
+        worker = LoadLibraryWorker(self.session, cancel_event=self._cancel_event)
         thread = self._launch_thread(worker)
         worker.status.connect(self._append_log)
         worker.finished_ok.connect(self._on_library_loaded)
+        worker.cancelled.connect(self._on_worker_cancelled)
         worker.auth_expired.connect(self._on_auth_expired)
         worker.failed.connect(self._on_worker_error)
         thread.start()
@@ -1290,6 +1395,7 @@ class DarkRoomVaultWindow(QMainWindow):
         thread = self._launch_thread(worker)
         worker.status.connect(self._append_log)
         worker.finished_ok.connect(self._on_plan_ready)
+        worker.cancelled.connect(self._on_worker_cancelled)
         worker.auth_expired.connect(self._on_auth_expired)
         worker.failed.connect(self._on_worker_error)
         thread.start()
@@ -1367,6 +1473,7 @@ class DarkRoomVaultWindow(QMainWindow):
         worker.plan_ready.connect(self._render_plan_during_sync)
         worker.progress.connect(self._on_sync_progress)
         worker.finished_ok.connect(self._on_sync_finished)
+        worker.cancelled.connect(self._on_worker_cancelled)
         worker.auth_expired.connect(self._on_auth_expired)
         worker.failed.connect(self._on_worker_error)
         thread.start()
@@ -1375,6 +1482,8 @@ class DarkRoomVaultWindow(QMainWindow):
         self.last_plan = plan
         self._render_plan(plan)
         self.creature_widget.start_sync()
+        if self._pause_event.is_set():
+            self.creature_widget.set_paused(True)
 
     def _on_toggle_pause(self) -> None:
         if self._pause_event.is_set():
@@ -1421,6 +1530,8 @@ class DarkRoomVaultWindow(QMainWindow):
         self._speed_poll_timer.stop()
         self.live_speed_lbl.setText("Live: idle")
         self._set_busy(False)
+        # Invalidate cached plan so subsequent Start clicks re-verify manifest/skipped items
+        self.last_plan = None
         self._update_disk_space()
         self.creature_widget.finish_sync(cancelled=self._cancel_event.is_set())
         self.worker_desk_widget.set_syncing(False)
@@ -1435,10 +1546,24 @@ class DarkRoomVaultWindow(QMainWindow):
         if stats.failed == 0 and not self._cancel_event.is_set():
             QMessageBox.information(self, "Sync Complete", summary)
 
+    def _on_worker_cancelled(self, message: str) -> None:
+        self._cleanup_thread()
+        self._speed_poll_timer.stop()
+        self.live_speed_lbl.setText("Live: idle")
+        self.capture_btn.setEnabled(False)
+        self.last_plan = None
+        self._set_busy(False)
+        self.creature_widget.stop_scanning()
+        self.creature_widget.finish_sync(cancelled=True)
+        self.worker_desk_widget.set_syncing(False)
+        self._append_log(message)
+        self.stats_lbl.setText(message)
+
     def _on_auth_expired(self, message: str) -> None:
         self._cleanup_thread()
         self._speed_poll_timer.stop()
         self.live_speed_lbl.setText("Live: idle")
+        self.last_plan = None
         self._set_busy(False)
         self.creature_widget.finish_sync(cancelled=True)
         self.worker_desk_widget.set_syncing(False)
@@ -1454,6 +1579,7 @@ class DarkRoomVaultWindow(QMainWindow):
         self._speed_poll_timer.stop()
         self.live_speed_lbl.setText("Live: idle")
         self.capture_btn.setEnabled(False)
+        self.last_plan = None
         self._set_busy(False)
         self.creature_widget.finish_sync(cancelled=True)
         self.worker_desk_widget.set_syncing(False)

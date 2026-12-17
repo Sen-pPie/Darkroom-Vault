@@ -63,10 +63,14 @@ def load_session(path: Path | None = None) -> AuthSession | None:
 
 
 def clear_session(path: Path | None = None) -> None:
-    """Remove saved AuthSession file."""
+    """Remove saved AuthSession file (and legacy session cache if clearing default)."""
     target = path or session_file_path()
     if target.exists():
         target.unlink()
+    if path is None:
+        legacy = legacy_app_data_dir() / "session.json"
+        if legacy.exists():
+            legacy.unlink()
 
 
 def find_system_browser_executable() -> Path | None:
@@ -349,50 +353,74 @@ class PlaywrightAuthManager:
         captured: dict[str, str | None],
         lock: threading.Lock,
     ) -> None:
-        """Read Adobe IMS access token and client ID from Lightroom Web's sessionStorage."""
+        """Read the freshest Adobe IMS access token from Lightroom Web's sessionStorage."""
         try:
-            raw = page.evaluate(
+            entries = page.evaluate(
                 """() => {
+                    const out = [];
                     try {
                         for (const k of Object.keys(sessionStorage)) {
                             if (k.startsWith('adobeid_ims_access_token/')) {
-                                return { key: k, val: sessionStorage.getItem(k) };
+                                out.push({ key: k, val: sessionStorage.getItem(k) });
                             }
                         }
                     } catch (e) {}
-                    return null;
+                    return out;
                 }"""
             )
         except Exception:
             return
-        if not isinstance(raw, dict) or not raw.get("val"):
+        if isinstance(entries, dict):
+            entries = [entries]
+        if not isinstance(entries, list) or not entries:
             return
 
-        val_str = str(raw["val"])
-        token: str | None = None
-        try:
-            parsed_val = json.loads(val_str)
-            if isinstance(parsed_val, dict):
-                tok = parsed_val.get("tokenValue") or parsed_val.get("access_token")
-                if isinstance(tok, str) and len(tok) > 20:
-                    token = tok
-        except Exception:
-            if len(val_str) > 20:
-                token = val_str
+        now_ms = time.time() * 1000.0
+        best_token: str | None = None
+        best_client_id = _DEFAULT_WEB_API_KEY
+        best_expire = -1.0
 
-        if not token:
+        for raw in entries:
+            if not isinstance(raw, dict) or not raw.get("val"):
+                continue
+            val_str = str(raw["val"])
+            token: str | None = None
+            expire_ms = 0.0
+            try:
+                parsed_val = json.loads(val_str)
+                if isinstance(parsed_val, dict):
+                    tok = parsed_val.get("tokenValue") or parsed_val.get("access_token")
+                    if isinstance(tok, str) and len(tok) > 20:
+                        token = tok
+                    exp_raw = parsed_val.get("expire") or parsed_val.get("expiresAt")
+                    if isinstance(exp_raw, (int, float)):
+                        expire_ms = float(exp_raw) * (1000.0 if exp_raw < 10_000_000_000 else 1.0)
+            except Exception:
+                if len(val_str) > 20:
+                    token = val_str
+
+            if not token:
+                continue
+            if expire_ms > 0.0 and expire_ms <= now_ms:
+                continue
+
+            client_id = _DEFAULT_WEB_API_KEY
+            key_parts = str(raw.get("key") or "").split("/")
+            if len(key_parts) >= 2 and key_parts[1]:
+                client_id = key_parts[1]
+
+            if best_token is None or expire_ms > best_expire:
+                best_token = token
+                best_client_id = client_id
+                best_expire = expire_ms
+
+        if not best_token:
             return
-
-        # Key format: adobeid_ims_access_token/<client_id>/...
-        client_id = _DEFAULT_WEB_API_KEY
-        key_parts = str(raw.get("key") or "").split("/")
-        if len(key_parts) >= 2 and key_parts[1]:
-            client_id = key_parts[1]
 
         with lock:
-            captured["access_token"] = token
+            captured["access_token"] = best_token
             if not captured["api_key"]:
-                captured["api_key"] = client_id
+                captured["api_key"] = best_client_id
             if not captured["base_url"]:
                 captured["base_url"] = "https://photos.adobe.io"
 

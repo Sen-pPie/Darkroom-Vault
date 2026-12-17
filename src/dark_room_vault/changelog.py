@@ -16,6 +16,16 @@ class ChangelogEntry:
 
 CHANGELOG_ENTRIES: tuple[ChangelogEntry, ...] = (
     ChangelogEntry(
+        version="Alpha 2.0",
+        title="Sync Reliability, Clean Cancellation & Full Settings Persistence",
+        highlights=(
+            "Fixed repeat Sync runs and Dry-Run Previews so already-downloaded files are always skipped accurately without creating manifest files during Dry Runs.",
+            "Fixed Unsorted photo detection so photos in unchecked albums stay excluded from Unsorted_No_Album, and ensured Sign Out clears legacy cached sessions too.",
+            "Improved Stop and Pause responsiveness across library loading, dry-run scans, retries, and long pauses with clean cancellation and safe settings recovery.",
+            "Expanded saved preferences to remember your organization checkboxes and custom subfolder names alongside destination, speed limit, and worker count.",
+        ),
+    ),
+    ChangelogEntry(
         version="Alpha 1.0",
         title="Dark Room Vault Standalone Windows Release & Changelog",
         highlights=(
@@ -97,7 +107,7 @@ def render_changelog_html() -> str:
         "<div style='font-family: Segoe UI, Arial, sans-serif; color: #e2e8f0;'>",
         "<h2 style='margin: 0 0 4px 0; color: #f8fafc;'>Dark Room Vault</h2>",
         "<p style='margin: 0 0 14px 0; color: #94a3b8; font-size: 9.5pt;'>"
-        "Complete update history from the initial build through Alpha 1.0.</p>",
+        "Complete update history from the initial build through Alpha 2.0.</p>",
     ]
     for entry in CHANGELOG_ENTRIES:
         items_html = "".join(
@@ -121,7 +131,7 @@ def render_changelog_markdown() -> str:
     lines = [
         "# Changelog — Dark Room Vault",
         "",
-        "Complete update history from the initial build through **Alpha 1.0**.",
+        "Complete update history from the initial build through **Alpha 2.0**.",
         "",
     ]
     for entry in CHANGELOG_ENTRIES:

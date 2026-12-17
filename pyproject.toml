@@ -1,6 +1,6 @@
 [project]
 name = "dark-room-vault"
-version = "0.1.0a1"
+version = "0.2.0a2"
 description = "Dark Room Vault — Desktop application to sign in to Adobe Lightroom Web, mirror your folder and album hierarchy locally, and organize RAW originals and edited JPEGs onto a local drive or SSD."
 readme = "README.md"
 license = { file = "LICENSE" }

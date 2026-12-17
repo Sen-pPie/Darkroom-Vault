@@ -114,3 +114,32 @@ def test_extract_from_page_storage_reads_adobe_ims_session_storage() -> None:
     assert captured["access_token"] == "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.sampletokenvalue12345"
     assert captured["api_key"] == "LightroomMobileWeb1"
     assert captured["base_url"] == "https://photos.adobe.io"
+
+
+def test_extract_from_page_storage_prefers_unexpired_token_and_clear_session_removes_legacy(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import time
+    from dark_room_vault.auth import clear_session, load_session
+
+    captured = {"access_token": None, "api_key": None, "base_url": None, "catalog_id": None}
+    lock = threading.Lock()
+    fake_page = MagicMock()
+    future_ms = int((time.time() + 3600) * 1000)
+    fake_page.evaluate.return_value = [
+        {"key": "adobeid_ims_access_token/LightroomMobileWeb1/expired", "val": '{"tokenValue": "expired_token_should_be_skipped_0001", "expire": 1000}'},
+        {"key": "adobeid_ims_access_token/LightroomMobileWeb1/fresh", "val": f'{{"tokenValue": "fresh_valid_token_value_should_win_0002", "expire": {future_ms}}}'},
+    ]
+    PlaywrightAuthManager._extract_from_page_storage(fake_page, captured, lock)
+    assert captured["access_token"] == "fresh_valid_token_value_should_win_0002"
+
+    # Legacy session fallback cleared by clear_session()
+    local_app = tmp_path / "LocalAppData"
+    monkeypatch.setenv("LOCALAPPDATA", str(local_app))
+    legacy_dir = local_app / "LightroomOrganizer"
+    legacy_dir.mkdir(parents=True)
+    (legacy_dir / "session.json").write_text('{"access_token": "old_tok", "api_key": "k"}', encoding="utf-8")
+    assert load_session() is not None
+    clear_session()
+    assert load_session() is None

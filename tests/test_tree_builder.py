@@ -55,3 +55,18 @@ def test_sibling_name_collision_and_cycle_guard() -> None:
     rel_paths = {by_id["a1"].relative_path, by_id["a2"].relative_path}
     assert rel_paths == {Path("Favorites"), Path("Favorites (2)")}
     assert len(roots) >= 3  # cycle broken cleanly without infinite recursion
+
+
+def test_cycle_folder_selection_still_resolves_descendant_albums() -> None:
+    nodes = [
+        AlbumNode(id="f1", name="Loop1", subtype="collection_set", parent_id="f2"),
+        AlbumNode(id="f2", name="Loop2", subtype="collection_set", parent_id="f1"),
+        AlbumNode(id="a1", name="InnerAlbum", subtype="collection", parent_id="f1"),
+    ]
+    roots, by_id = build_album_tree(nodes)
+    assert len(roots) == 1
+    assert any(r.id == "f2" for r in roots)
+    selected = collect_album_ids_from_selection({"f1"}, by_id)
+    assert [a.id for a in selected] == ["a1"]
+    selected_root = collect_album_ids_from_selection({"f2"}, by_id)
+    assert [a.id for a in selected_root] == ["a1"]

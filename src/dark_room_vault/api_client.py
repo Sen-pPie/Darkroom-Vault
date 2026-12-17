@@ -192,14 +192,28 @@ class LightroomClient:
         *,
         timeout: float = 60.0,
         transport: httpx.BaseTransport | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> None:
         self.session = session
+        self._cancel_event = cancel_event
         self._rendition_gen_forbidden = False
         self._client = httpx.Client(
             timeout=httpx.Timeout(timeout, connect=20.0),
             follow_redirects=True,
             transport=transport,
         )
+
+    def _sleep_interruptible(self, seconds: float) -> None:
+        """Sleep for `seconds` while waking early if cancelled."""
+        if seconds <= 0.0:
+            if self._cancel_event and self._cancel_event.is_set():
+                raise InterruptedError("Operation cancelled.")
+            return
+        if self._cancel_event is None:
+            time.sleep(seconds)
+            return
+        if self._cancel_event.wait(timeout=seconds):
+            raise InterruptedError("Operation cancelled.")
 
     def close(self) -> None:
         """Close the underlying HTTP connection pool."""
@@ -234,12 +248,14 @@ class LightroomClient:
 
         last_exc: Exception | None = None
         for attempt in range(max_attempts):
+            if self._cancel_event and self._cancel_event.is_set():
+                raise InterruptedError("Operation cancelled.")
             try:
                 resp = self._client.request(method, url, headers=merged_headers)
             except httpx.HTTPError as exc:
                 last_exc = exc
                 if attempt + 1 < max_attempts:
-                    time.sleep(min(8.0, 1.0 * (2**attempt)))
+                    self._sleep_interruptible(min(8.0, 1.0 * (2**attempt)))
                     continue
                 raise LightroomApiError(f"Network error calling {url}: {exc}") from exc
 
@@ -252,11 +268,11 @@ class LightroomClient:
             if resp.status_code in _RETRYABLE_STATUS_CODES and attempt + 1 < max_attempts:
                 retry_after = resp.headers.get("Retry-After")
                 delay = (
-                    float(retry_after)
+                    min(60.0, float(retry_after))
                     if retry_after and retry_after.replace(".", "", 1).isdigit()
                     else min(12.0, 1.5 * (2**attempt))
                 )
-                time.sleep(delay)
+                self._sleep_interruptible(delay)
                 continue
 
             return resp
@@ -677,7 +693,7 @@ class LightroomClient:
         deadline = time.monotonic() + timeout_seconds
         delay = 0.75
         while time.monotonic() < deadline:
-            time.sleep(delay)
+            self._sleep_interruptible(delay)
             head_resp = self._request_with_retry("HEAD", target_url)
             if head_resp.status_code == 200:
                 return target_url
@@ -705,45 +721,63 @@ class LightroomClient:
         headers = self._auth_headers()
         headers["Accept"] = "*/*"
 
-        bytes_written = 0
-        try:
-            with self._client.stream("GET", url, headers=headers) as resp:
-                if resp.status_code == 401:
-                    raise LightroomAuthExpiredError(
-                        "Lightroom session expired while downloading (401).",
-                        status_code=401,
-                    )
-                if resp.status_code >= 400:
-                    raise LightroomApiError(
-                        f"Download failed ({resp.status_code}) for {url}",
-                        status_code=resp.status_code,
-                    )
-                chunk_size = (
-                    bandwidth_limiter.recommended_chunk_size()
-                    if bandwidth_limiter is not None
-                    else 131072
-                )
-                with part_path.open("wb") as handle:
-                    for chunk in resp.iter_bytes(chunk_size=chunk_size):
-                        if chunk:
-                            if bandwidth_limiter is not None:
-                                bandwidth_limiter.consume(
-                                    len(chunk),
-                                    cancel_event=cancel_event,
-                                    pause_event=pause_event,
-                                )
-                            elif cancel_event and cancel_event.is_set():
-                                raise InterruptedError("Download cancelled.")
-                            handle.write(chunk)
-                            bytes_written += len(chunk)
-                            if progress_callback:
-                                progress_callback(len(chunk))
-            part_path.replace(dest_path)
-            return bytes_written
-        except Exception:
-            if part_path.exists():
-                try:
+        for attempt in range(2):
+            bytes_written = 0
+            try:
+                if part_path.exists():
                     part_path.unlink()
-                except OSError:
-                    pass
-            raise
+                with self._client.stream("GET", url, headers=headers) as resp:
+                    if resp.status_code == 401:
+                        raise LightroomAuthExpiredError(
+                            "Lightroom session expired while downloading (401).",
+                            status_code=401,
+                        )
+                    if resp.status_code >= 400:
+                        raise LightroomApiError(
+                            f"Download failed ({resp.status_code}) for {url}",
+                            status_code=resp.status_code,
+                        )
+                    chunk_size = (
+                        bandwidth_limiter.recommended_chunk_size()
+                        if bandwidth_limiter is not None
+                        else 131072
+                    )
+                    with part_path.open("wb") as handle:
+                        for chunk in resp.iter_bytes(chunk_size=chunk_size):
+                            if chunk:
+                                if bandwidth_limiter is not None:
+                                    bandwidth_limiter.consume(
+                                        len(chunk),
+                                        cancel_event=cancel_event,
+                                        pause_event=pause_event,
+                                    )
+                                elif cancel_event and cancel_event.is_set():
+                                    raise InterruptedError("Download cancelled.")
+                                handle.write(chunk)
+                                bytes_written += len(chunk)
+                                if progress_callback:
+                                    progress_callback(len(chunk))
+                part_path.replace(dest_path)
+                return bytes_written
+            except httpx.TransportError:
+                if part_path.exists():
+                    try:
+                        part_path.unlink()
+                    except OSError:
+                        pass
+                # Re-open cleanly once if the socket timed out while paused or hit a transient drop
+                if attempt == 0 and not (cancel_event and cancel_event.is_set()):
+                    while pause_event and pause_event.is_set():
+                        if cancel_event and cancel_event.is_set():
+                            raise InterruptedError("Download cancelled.")
+                        time.sleep(0.2)
+                    continue
+                raise
+            except Exception:
+                if part_path.exists():
+                    try:
+                        part_path.unlink()
+                    except OSError:
+                        pass
+                raise
+        raise LightroomApiError(f"Download failed after retry for {url}")

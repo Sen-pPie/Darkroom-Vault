@@ -1,6 +1,6 @@
 # Dark Room Vault — Cloud-to-Disk Lightroom Backup Utility
 
-**Dark Room Vault** (`dark-room-vault`, Alpha 1.0) is a PySide6 desktop application for backing up and organizing photos and videos from Adobe Lightroom Cloud (`lightroom.adobe.com`) onto a local hard drive or external SSD. It preserves your nested Lightroom Cloud folders (`collection_set`) and albums (`collection`), separates camera RAW originals from Lightroom-edited JPEGs, tracks cloud storage requirements, and supports resumable multi-worker transfers with live bandwidth throttling.
+**Dark Room Vault** (`dark-room-vault`, Alpha 2.0) is a PySide6 desktop application for backing up and organizing photos and videos from Adobe Lightroom Cloud (`lightroom.adobe.com`) onto a local hard drive or external SSD. It preserves your nested Lightroom Cloud folders (`collection_set`) and albums (`collection`), separates camera RAW originals from Lightroom-edited JPEGs, tracks cloud storage requirements, and supports resumable multi-worker transfers with live bandwidth throttling.
 
 ## Screenshots
 
@@ -92,7 +92,7 @@ There are three ways to start **Dark Room Vault**:
 
 ## Building Standalone Windows Executables
 
-To package standalone Windows binaries (folder bundle `DarkRoomVault.exe`, portable `DarkRoomVault-Alpha1.0-win64.zip`, and single-file `DarkRoomVault-Alpha1.0-Standalone.exe`) with the custom fox icon:
+To package standalone Windows binaries (folder bundle `DarkRoomVault.exe`, portable `DarkRoomVault-Alpha2.0-win64.zip`, and single-file `DarkRoomVault-Alpha2.0-Standalone.exe`) with the custom fox icon:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\build_windows.ps1

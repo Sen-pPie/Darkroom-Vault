@@ -22,11 +22,13 @@ def build_album_tree(
         nodes_by_id[node.id] = node
 
     roots: list[AlbumNode] = []
+    attached_parent: dict[str, str] = {}
     for node in nodes_by_id.values():
         parent_id = node.parent_id
         if parent_id and parent_id in nodes_by_id and parent_id != node.id:
-            if not _would_create_cycle(node.id, parent_id, nodes_by_id):
+            if not _would_create_cycle(node.id, parent_id, attached_parent):
                 nodes_by_id[parent_id].children.append(node)
+                attached_parent[node.id] = parent_id
                 continue
         roots.append(node)
 
@@ -37,15 +39,15 @@ def build_album_tree(
 def _would_create_cycle(
     node_id: str,
     candidate_parent_id: str,
-    nodes_by_id: dict[str, AlbumNode],
+    attached_parent: dict[str, str],
 ) -> bool:
-    visited: set[str] = {node_id}
     curr: str | None = candidate_parent_id
-    while curr and curr in nodes_by_id:
-        if curr in visited:
+    visited: set[str] = set()
+    while curr and curr not in visited:
+        if curr == node_id:
             return True
         visited.add(curr)
-        curr = nodes_by_id[curr].parent_id
+        curr = attached_parent.get(curr)
     return False
 
 
@@ -77,7 +79,12 @@ def collect_album_ids_from_selection(
     result_ids: list[str] = []
     seen: set[str] = set()
 
+    seen_walk: set[str] = set()
+
     def walk(node: AlbumNode, ancestor_selected: bool) -> None:
+        if node.id in seen_walk:
+            return
+        seen_walk.add(node.id)
         is_selected = ancestor_selected or (node.id in selected_ids)
         if not node.is_folder and is_selected and node.id not in seen:
             seen.add(node.id)
@@ -85,12 +92,9 @@ def collect_album_ids_from_selection(
         for child in node.children:
             walk(child, is_selected and node.is_folder)
 
-    # Walk from top-level nodes (nodes whose parent isn't in nodes_by_id)
-    roots = [
-        n
-        for n in nodes_by_id.values()
-        if not n.parent_id or n.parent_id not in nodes_by_id or n.parent_id == n.id
-    ]
+    # Walk from actual tree roots (any node not attached under a parent, including broken cycles)
+    child_ids = {child.id for n in nodes_by_id.values() for child in n.children}
+    roots = [n for n in nodes_by_id.values() if n.id not in child_ids]
     roots.sort(key=lambda n: (0 if n.is_folder else 1, n.name.lower(), n.id))
     for root in roots:
         walk(root, False)
